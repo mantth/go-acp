@@ -110,6 +110,44 @@ type MCPServer struct {
 	Env     []EnvVariable `json:"env,omitempty"`
 }
 
+// MarshalJSON serializes MCPServer per the ACP v1 schema discriminated union.
+//
+// The schema marks "args" and "env" as required for the stdio variant and
+// "headers" as required for the http/sse variants. Without a custom marshaler,
+// Go's `omitempty` drops empty (but required) collections entirely, producing
+// payloads like {"name":...,"command":...} that strict agents (e.g. the
+// official @agentclientprotocol/sdk validators) reject with -32602
+// "Invalid params". This marshaler guarantees empty collections are emitted
+// as `[]` so required keys are always present.
+func (m MCPServer) MarshalJSON() ([]byte, error) {
+	if m.Type == "http" || m.Type == "sse" {
+		headers := m.Headers
+		if headers == nil {
+			headers = []HTTPHeader{}
+		}
+		return json.Marshal(struct {
+			Type    string       `json:"type"`
+			Name    string       `json:"name"`
+			URL     string       `json:"url"`
+			Headers []HTTPHeader `json:"headers"`
+		}{m.Type, m.Name, m.URL, headers})
+	}
+	args := m.Args
+	if args == nil {
+		args = []string{}
+	}
+	env := m.Env
+	if env == nil {
+		env = []EnvVariable{}
+	}
+	return json.Marshal(struct {
+		Name    string        `json:"name"`
+		Command string        `json:"command"`
+		Args    []string      `json:"args"`
+		Env     []EnvVariable `json:"env"`
+	}{m.Name, m.Command, args, env})
+}
+
 // NewHTTPMCPServer constructs an HTTP MCPServer entry.
 func NewHTTPMCPServer(name, url string, headers ...HTTPHeader) MCPServer {
 	if headers == nil {

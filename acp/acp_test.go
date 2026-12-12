@@ -231,6 +231,10 @@ func TestClientAgentFullLifecycle(t *testing.T) {
 }
 
 func TestMCPServerWireFormat(t *testing.T) {
+	// stdio entry with an empty env must still serialize all four required keys
+	// (name/command/args/env); omitempty must never drop empty-but-required
+	// collections (regression for the -32602 "Invalid params" failure against
+	// strict agents such as @agentclientprotocol/sdk).
 	stdio := NewStdioMCPServer("ateam", "/usr/local/bin/ateam", []string{"mcp"})
 	rawStdio, err := json.Marshal(stdio)
 	if err != nil {
@@ -241,7 +245,30 @@ func TestMCPServerWireFormat(t *testing.T) {
 	if _, exists := mStdio["type"]; exists {
 		t.Fatalf("McpServerStdio must omit 'type' field per ACP v1 schema: %s", string(rawStdio))
 	}
+	for _, key := range []string{"name", "command", "args", "env"} {
+		if _, exists := mStdio[key]; !exists {
+			t.Fatalf("McpServerStdio must always include required key %q: %s", key, string(rawStdio))
+		}
+	}
+	if _, ok := mStdio["env"].([]any); !ok {
+		t.Fatalf("McpServerStdio 'env' must serialize as a JSON array, got %T: %s", mStdio["env"], string(rawStdio))
+	}
 
+	// A client-built stdio entry without calling the constructor (nil slices)
+	// must serialize identically well.
+	zeroStdio, err := json.Marshal(MCPServer{Name: "probe", Command: `C:\ateam\ateam.exe`})
+	if err != nil {
+		t.Fatalf("marshal zero stdio: %v", err)
+	}
+	var mZero map[string]any
+	_ = json.Unmarshal(zeroStdio, &mZero)
+	for _, key := range []string{"name", "command", "args", "env"} {
+		if _, exists := mZero[key]; !exists {
+			t.Fatalf("zero-value stdio entry missing required key %q: %s", key, string(zeroStdio))
+		}
+	}
+
+	// http/sse entries must always carry the required "headers" key.
 	httpSrv := NewHTTPMCPServer("ateam", "http://127.0.0.1:8080/mcp", HTTPHeader{Name: "Authorization", Value: "Bearer xyz"})
 	rawHTTP, err := json.Marshal(httpSrv)
 	if err != nil {
@@ -251,6 +278,35 @@ func TestMCPServerWireFormat(t *testing.T) {
 	_ = json.Unmarshal(rawHTTP, &mHTTP)
 	if mHTTP["type"] != "http" {
 		t.Fatalf("McpServerHttp must include type='http': %s", string(rawHTTP))
+	}
+	for _, key := range []string{"type", "name", "url", "headers"} {
+		if _, exists := mHTTP[key]; !exists {
+			t.Fatalf("McpServerHttp must always include required key %q: %s", key, string(rawHTTP))
+		}
+	}
+
+	// http entry without any headers must still emit "headers": [].
+	noHdr, err := json.Marshal(NewHTTPMCPServer("probe", "http://127.0.0.1:9/mcp"))
+	if err != nil {
+		t.Fatalf("marshal http without headers: %v", err)
+	}
+	var mNoHdr map[string]any
+	_ = json.Unmarshal(noHdr, &mNoHdr)
+	if _, ok := mNoHdr["headers"].([]any); !ok {
+		t.Fatalf("McpServerHttp 'headers' must serialize as a JSON array even when empty: %s", string(noHdr))
+	}
+
+	// sse entries follow the http wire shape.
+	sseSrv := NewHTTPMCPServer("probe", "http://127.0.0.1:9/mcp")
+	sseSrv.Type = "sse"
+	rawSSE, err := json.Marshal(sseSrv)
+	if err != nil {
+		t.Fatalf("marshal sse: %v", err)
+	}
+	var mSSE map[string]any
+	_ = json.Unmarshal(rawSSE, &mSSE)
+	if mSSE["type"] != "sse" {
+		t.Fatalf("sse entry must include type='sse': %s", string(rawSSE))
 	}
 }
 
